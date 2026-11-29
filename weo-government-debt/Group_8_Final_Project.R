@@ -12,6 +12,7 @@ library(tidyverse)
 library(tidyr)
 
 WEO <- read.dta("Economic Outlook.dta")
+dir.create("images", showWarnings = FALSE) # the charts are saved here as PNG files
 country_continent <- read.csv("WEO_Country-Continent_Mapping__Complete_.csv") # made with ChatGPT, iso3 -> continent database
 WEO <- left_join(WEO, select(country_continent, iso3, continent_name), by = c("ISO" = "iso3")) # adding continents to WEO database
 View(WEO)
@@ -36,13 +37,38 @@ north_america <- filter(GGXWDN_NGDP_bycontinent, continent_name == "North Americ
 oceania <- filter(GGXWDN_NGDP_bycontinent, continent_name == "Oceania")
 south_america <- filter(GGXWDN_NGDP_bycontinent, continent_name == "South America")
 
-ggplot(GGXWDN_NGDP_bycontinent, aes(x = year, y = mean_netdebt_percGDP, color = continent_name)) +
+p_simple <- ggplot(GGXWDN_NGDP_bycontinent, aes(x = year, y = mean_netdebt_percGDP, color = continent_name)) +
   geom_line(size = 1) +
   labs(title = "Government Net Debt (% of GDP) by Continent",
        x = "Year",
        y = "Net Debt (% of GDP)",
        color = "Continent") +
   theme_bw()
+p_simple
+ggsave("images/debt_by_continent.png", p_simple, width = 10, height = 5.625, dpi = 160)
+
+#----------------------------------------
+# Same chart, weighted by country size (teacher's feedback)
+# The simple mean counts every country the same (Fiji = Australia). Here bigger economies count more:
+# weighted mean = sum(weight * debt) / sum(weight)
+# Weight = PPPSH (country's share of world GDP, PPP). NGDPD (GDP in USD) is missing for the largest economies
+# in this dataset (USA, Japan, Germany...), while PPPSH is available for every country with net debt data.
+GGXWDN_NGDP_weighted <- WEO %>%
+  filter(!is.na(GGXWDN_NGDP), !is.na(PPPSH), !is.na(continent_name)) %>%
+  group_by(Year, continent_name) %>%
+  summarise(weighted_netdebt_percGDP = weighted.mean(GGXWDN_NGDP, w = PPPSH), .groups = "drop")
+View(GGXWDN_NGDP_weighted)
+
+p_weighted <- ggplot(GGXWDN_NGDP_weighted, aes(x = Year, y = weighted_netdebt_percGDP, color = continent_name)) +
+  geom_line(linewidth = 1) +
+  labs(title = "Government Net Debt (% of GDP) by Continent, weighted by GDP",
+       subtitle = "Each country weighted by its share of world GDP (PPP)",
+       x = "Year",
+       y = "Net Debt (% of GDP)",
+       color = "Continent") +
+  theme_bw()
+p_weighted
+ggsave("images/debt_by_continent_weighted.png", p_weighted, width = 10, height = 5.625, dpi = 160)
 #----------------------------------------
 #Trying to get only the countries with highest debt
 
@@ -61,7 +87,6 @@ top_debt_countries <- WEO %>%
   arrange(desc(mean_debt)) %>%
   group_by(continent_name) %>%
   slice_max(mean_debt, n = 1, with_ties = FALSE) #Asked chatgpt to extract 1 countrny per continent, the one with the highest Debt across years on average.  # one per continent
-?slice_max
 top_debt_countries
 
 
@@ -71,30 +96,7 @@ WEO %>%
 #196 observations
 
 #---------------------------------------
-library(maps)
-library(mapproj)
-library(ggplot2)
-library(dplyr)
-#-----------------------------------
-#Trying to map the 2028 predicted debt choromap
-
-debt_clean <- WEO %>%
-  filter(Year == 2028) %>%
-  select(Country, GGXWDN_NGDP) %>%
-  mutate(region = tolower(Country)) %>% transmute(GGXWDN_NGDP, region )
-debt_clean
-worldmap<- map_data("world")
-View(world.cities)
-View(worldmap)
-worldmap
-choromap<- merge(worldmap, debt_clean, by ="region")
-
-choromap <- choromap[order(choromap$order), ]
-choromap
-ggplot(choromap, aes(x=long, y=lat)) + geom_polygon(aes(group = group, fill = GGXWDN_NGDP)) + coord_map()
-
-
-#
+# Choropleth map: net debt (% of GDP) by country in the latest year of the dataset (2028, IMF projection)
 latest_year <- max(WEO$Year, na.rm = TRUE)
 debt_latest <- WEO %>%
   filter(Year == latest_year) %>%
@@ -108,17 +110,19 @@ library(rnaturalearth)
 library(rnaturalearthdata)
 library(viridis) 
 
-# Load world map
-world <- ne_countries(scale = "medium", returnclass = "sf")
+# Load world map (without Antarctica, which has no data)
+world <- ne_countries(scale = "medium", returnclass = "sf") %>% filter(continent != "Antarctica")
+sf_use_s2(FALSE) # planar geometry, so the continent outlines do not draw stray lines across the map
 
 # Merge map with your WEO data
-world_data <- left_join(world, debt_latest, by = c("iso_a3" = "ISO"))
+# iso_a3_eh instead of iso_a3: Natural Earth codes France and Norway as "-99" in iso_a3
+world_data <- left_join(world, debt_latest, by = c("iso_a3_eh" = "ISO"))
 
 
 # Plot the map (we used ChatGDP for the code below)
 
 
-ggplot(data = world_data) +
+p_map <- ggplot(data = world_data) +
   geom_sf(aes(fill = debt_pct_gdp), color = "black", size = 0.1) +
   geom_sf(data = world %>% group_by(continent) %>% summarise(), 
           fill = NA, color = "black", size = 0.5) +  # continent outlines
@@ -132,7 +136,10 @@ ggplot(data = world_data) +
        caption = "Source: IMF World Economic Outlook") +
   theme_minimal() +
   theme(legend.position = "bottom",
+        legend.key.width = unit(2, "cm"), # wider colour bar so the labels do not overlap
         plot.title = element_text(size = 14, face = "bold"))
+p_map
+ggsave(paste0("images/debt_map_", latest_year, ".png"), p_map, width = 10, height = 5.625, dpi = 160)
 
 
 
